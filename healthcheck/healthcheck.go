@@ -1,8 +1,8 @@
 package main
 
 import (
-	"os"
 	"context"
+	"os"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -18,7 +18,7 @@ func settings() (string, string, string) {
 	if len(host) == 0 {
 		host = "localhost:9999"
 	}
-        user := os.Getenv("USERNAME")
+	user := os.Getenv("USERNAME")
 	pass := os.Getenv("REDIS_PASSWORD")
 	if len(pass) == 0 {
 		pass = os.Getenv("PASSWORD")
@@ -27,9 +27,9 @@ func settings() (string, string, string) {
 }
 
 func check(host, user, pass string) int {
-	client := redis.NewClient(&redis.Options{ Addr: host, Username: user, Password: pass, })
+	client := redis.NewClient(&redis.Options{Addr: host, Username: user, Password: pass})
 	defer client.Close()
-	role, err := client.Do(ctx,"role").Result()
+	role, err := client.Do(ctx, "role").Result()
 	if err != nil {
 		return 1
 	}

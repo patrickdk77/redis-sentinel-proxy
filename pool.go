@@ -61,10 +61,6 @@ func newPool(addr *net.TCPAddr, label string) *connPool {
 	return p
 }
 
-func (p *connPool) wait() {
-	p.wg.Wait()
-}
-
 func (p *connPool) supported() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -266,13 +262,13 @@ func (p *connPool) masterVersion() (string, bool, error) {
 	defer conn.Close()
 	m := &sentinel{kind: strings.ToLower(p.label), addr: addr, conn: conn, r: bufio.NewReader(conn), timeout: p.timeout, debug: p.debug}
 	if p.pass != "" {
-		args := []string{"AUTH", p.pass}
+		args := []string{authCommand, p.pass}
 		if p.user != "" {
-			args = []string{"AUTH", p.user, p.pass}
+			args = []string{authCommand, p.user, p.pass}
 		}
-		reply, err := m.do(args...)
-		if err != nil {
-			return "", false, err
+		reply, derr := m.do(args...)
+		if derr != nil {
+			return "", false, derr
 		}
 		if e, ok := reply.(respError); ok {
 			return "", !transient(e), e

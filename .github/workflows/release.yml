@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GO_VERSION: "1.27"
+
 jobs:
   check:
     uses: ./.github/workflows/ci.yml
@@ -25,7 +28,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - env:
           GOOS: linux
           GOARCH: ${{ matrix.arch }}

@@ -67,6 +67,7 @@ var (
 )
 
 const (
+	authCommand   = "AUTH"
 	maxReplyDepth = 4
 	maxReplyElems = 4096
 	maxReplyBytes = 1 << 20
@@ -335,9 +336,9 @@ wait:
 		}
 	}
 	client.Close()
-	redis.Close()
+	_ = redis.Close()
 	for ; finished < 2; finished++ {
-		<-done
+		_ = <-done
 	}
 
 	if *debug {
@@ -346,7 +347,7 @@ wait:
 }
 
 func setNewMaster(host string, port string, sentinelAddress string) error {
-	//getting the string address for the master node
+	// getting the string address for the master node
 	stringaddr := net.JoinHostPort(host, port)
 	addr, err := net.ResolveTCPAddr("tcp", stringaddr)
 	if err != nil {
@@ -357,7 +358,7 @@ func setNewMaster(host string, port string, sentinelAddress string) error {
 	if cur.String() == addr.String() {
 		return nil
 	}
-	//check that there's actually someone listening on that address
+	// check that there's actually someone listening on that address
 	conn2, err := net.DialTimeout("tcp", addr.String(), timeoutDur())
 	if err != nil {
 		log.Printf("[MASTER] Error checking new master (from %s) %s: %s", sentinelAddress, stringaddr, err)
@@ -505,7 +506,7 @@ func (s *sentinel) do(args ...string) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.send(args...); err != nil {
+	if err = s.send(args...); err != nil {
 		return nil, err
 	}
 	reply, err := readReply(s.r)
@@ -522,9 +523,9 @@ func (s *sentinel) auth() error {
 	if len(*password) == 0 {
 		return nil
 	}
-	args := []string{"AUTH", *password}
+	args := []string{authCommand, *password}
 	if len(*username) > 0 {
-		args = []string{"AUTH", *username, *password}
+		args = []string{authCommand, *username, *password}
 	}
 	_, err := s.do(args...)
 	return err

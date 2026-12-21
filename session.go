@@ -84,13 +84,13 @@ wait:
 	}
 	client.Close()
 	if !kept {
-		redis.Close()
+		_ = redis.Close()
 	}
 	if upCh != nil {
-		<-upCh
+		_ = <-upCh
 	}
 	if kept {
-		redis.SetDeadline(time.Time{})
+		_ = redis.SetDeadline(time.Time{})
 		p.put(redis)
 	}
 	if downCh != nil {
@@ -146,8 +146,8 @@ func (s *session) poolable() bool {
 func (s *session) startDrain() error {
 	s.draining.Store(true)
 	until := time.Now().Add(timeoutDur())
-	s.client.SetWriteDeadline(until)
-	s.redis.SetDeadline(until)
+	_ = s.client.SetWriteDeadline(until)
+	_ = s.redis.SetDeadline(until)
 	_, err := s.redis.Write(resetCmd)
 	return err
 }

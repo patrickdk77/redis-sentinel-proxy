@@ -226,7 +226,7 @@ func pickReplica(tried map[string]bool) *replicaTarget {
 	if len(left) == 0 {
 		return nil
 	}
-	return left[rand.IntN(len(left))]
+	return left[rand.IntN(len(left))] //nolint:gosec
 }
 
 func serveReplicas(listener *net.TCPListener) {

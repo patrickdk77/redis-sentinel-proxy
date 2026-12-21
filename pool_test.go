@@ -1717,3 +1717,7 @@ func TestProcessPoolBadValue(t *testing.T) {
 		t.Fatalf("exit %d, output %q", code, out)
 	}
 }
+
+func (p *connPool) wait() {
+	p.wg.Wait()
+}
