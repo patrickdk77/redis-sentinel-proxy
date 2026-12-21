@@ -30,8 +30,6 @@ linters:
       locale: US
     nakedret:
       max-func-lines: 30
-    unused:
-      exported-is-used: true
   exclusions:
     generated: lax
     presets:
