@@ -79,6 +79,7 @@ jobs:
             BUILD_VERSION=${{ github.ref_name }}
             BUILD_REF=${{ github.sha }}
             BUILD_DATE=${{ steps.prep.outputs.date }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           outputs: type=image,name=${{ steps.prep.outputs.image }},push-by-digest=true,name-canonical=true,push=true
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -124,6 +125,7 @@ jobs:
       - working-directory: ${{ runner.temp }}/digests
         env:
           IMAGE: ${{ steps.prep.outputs.image }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           tags=()
           while read -r tag; do
@@ -133,7 +135,7 @@ jobs:
           for digest in *; do
             sources+=("$IMAGE@sha256:$digest")
           done
-          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools create --annotation "index:org.opencontainers.image.source=$SOURCE" "${tags[@]}" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:${DOCKER_METADATA_OUTPUT_VERSION}"
 
   release:
