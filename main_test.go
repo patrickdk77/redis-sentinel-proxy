@@ -61,6 +61,8 @@ func (f *fakeRedis) addr() string { return f.l.Addr().String() }
 
 type peer struct{ addr, flags, runid string }
 
+type fakeReplica struct{ ip, port, flags, link string }
+
 type fakeSentinel struct {
 	l      net.Listener
 	closed chan struct{}
@@ -87,6 +89,13 @@ type sstate struct {
 	auths    [][]string
 	conns    []net.Conn
 	subs     []net.Conn
+
+	replicas    []fakeReplica
+	replicasRaw string
+	replicasErr bool
+	slavesErr   bool
+	dropSlaves  bool
+	replicaAsks []string
 }
 
 func newSentinel(t *testing.T, master string) *fakeSentinel {
@@ -223,6 +232,22 @@ func (f *fakeSentinel) serve(c net.Conn) {
 				}
 			}
 			f.write(c, out)
+		case len(args) == 3 && (args[1] == "replicas" || args[1] == "slaves"):
+			f.set(func(f *sstate) {
+				f.replicaAsks = append(f.replicaAsks, args[1])
+			})
+			switch {
+			case args[1] == "slaves" && st.dropSlaves:
+				return
+			case args[1] == "replicas" && st.replicasErr:
+				f.write(c, "-ERR unknown subcommand 'replicas'\r\n")
+			case args[1] == "slaves" && st.slavesErr:
+				f.write(c, "-ERR unknown subcommand 'slaves'\r\n")
+			case st.replicasRaw != "":
+				f.write(c, st.replicasRaw)
+			default:
+				f.write(c, replicaReply(st.replicas))
+			}
 		case args[0] == "subscribe":
 			f.write(c, "*3\r\n"+bulk("subscribe")+bulk("+switch-master")+":1\r\n")
 			if st.dropSub {
@@ -246,6 +271,24 @@ func (f *fakeSentinel) serve(c net.Conn) {
 			f.write(c, "-ERR unknown command\r\n")
 		}
 	}
+}
+
+func replicaReply(rs []fakeReplica) string {
+	out := fmt.Sprintf("*%d\r\n", len(rs))
+	for _, r := range rs {
+		fields := []string{"name", net.JoinHostPort(r.ip, r.port), "runid", "r" + r.port,
+			"flags", "slave" + r.flags, "link-pending-commands", "0"}
+		for _, kv := range [][2]string{{"ip", r.ip}, {"port", r.port}, {"master-link-status", r.link}} {
+			if kv[1] != "" {
+				fields = append(fields, kv[0], kv[1])
+			}
+		}
+		out += fmt.Sprintf("*%d\r\n", len(fields))
+		for _, v := range fields {
+			out += bulk(v)
+		}
+	}
+	return out
 }
 
 func (f *fakeSentinel) publish(payload string) {

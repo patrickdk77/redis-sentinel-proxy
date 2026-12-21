@@ -16,10 +16,10 @@ RUN export GOPROXY=direct \
  && go mod download \
 # && go mod verify \
  && CGO_ENABLED=0 GOOS=${BUILD_GOOS} GOARCH=${BUILD_GOARCH} go build \
-    -ldflags '-s -w -X main.ver=${BUILD_VERSION} \
+    -trimpath -buildmode=pie -ldflags '-s -w -X main.ver=${BUILD_VERSION} \
     -X main.commit=${BUILD_REF} -X main.date=${BUILD_DATE}' -o ./health ./healthcheck \
  && CGO_ENABLED=0 GOOS=${BUILD_GOOS} GOARCH=${BUILD_GOARCH} go build \
-    -ldflags '-s -w -X main.ver=${BUILD_VERSION} \
+    -trimpath -buildmode=pie -ldflags '-s -w -X main.ver=${BUILD_VERSION} \
     -X main.commit=${BUILD_REF} -X main.date=${BUILD_DATE}' -o .
 
 FROM alpine AS libs
@@ -27,6 +27,7 @@ RUN apk --no-cache add ca-certificates
 
 FROM scratch
 COPY --from=libs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /lib/ld-musl-*.so.1 /lib/
 COPY --from=build /go/src/redis-sentinel-proxy /redis-sentinel-proxy
 COPY --from=build /go/src/health /health
 USER 65534:65534

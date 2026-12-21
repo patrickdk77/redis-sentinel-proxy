@@ -26,6 +26,7 @@ var (
 	masterMu    sync.Mutex
 	masterAddr  *net.TCPAddr
 	masterStop  = make(chan struct{})
+	masterPool  *connPool
 	eventGen    atomic.Uint64
 	sentinelTLS *tls.Config
 	activeConns atomic.Int64
@@ -47,6 +48,9 @@ var (
 	tlsCert       = flag.String("sentineltlscert", "", "client certificate file for sentinel TLS")
 	tlsKey        = flag.String("sentineltlskey", "", "client key file for sentinel TLS")
 	tlsName       = flag.String("sentineltlsservername", "", "name to verify sentinel certificates against")
+	pooling       = flag.Bool("pool", false, "reuse master connections between clients when the master supports RESET")
+	redisPassword = flag.String("redis_password", "", "password (if any) to authenticate to redis, defaults to password")
+	replicaListen = flag.String("replicalisten", "", "local address for read clients, proxied to replicas")
 	timeoutms     time.Duration
 	checkms       time.Duration
 
@@ -55,6 +59,11 @@ var (
 	eventRetryWindow = 30 * time.Second
 	acceptBackoff    = 100 * time.Millisecond
 	limitLogEvery    = int64(10)
+	poolRetry        = 5 * time.Second
+	poolReap         = 10 * time.Second
+	poolIdle         = 60 * time.Second
+	poolMinIdle      = 2
+	replicaPoll      = time.Second
 )
 
 const (
@@ -91,6 +100,20 @@ func main() {
 	listener, err := net.ListenTCP("tcp", laddr)
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	if *replicaListen != "" {
+		log.Printf("Listening for replica reads on %s", *replicaListen)
+		raddr, err := net.ResolveTCPAddr("tcp", *replicaListen)
+		if err != nil {
+			log.Fatalf("Failed to resolve replica address: %s", err)
+		}
+		rlistener, err := net.ListenTCP("tcp", raddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go replicaLoop()
+		go serveReplicas(rlistener)
 	}
 
 	serve(listener)
@@ -145,6 +168,16 @@ func loadTLS() (*tls.Config, error) {
 }
 
 func serve(listener *net.TCPListener) {
+	accept(listener, func(conn *net.TCPConn) {
+		addr, stop, p := masterState()
+		go func() {
+			defer activeConns.Add(-1)
+			proxyMaster(conn, addr, stop, p)
+		}()
+	})
+}
+
+func accept(listener *net.TCPListener, handle func(conn *net.TCPConn)) {
 	for {
 		conn, err := listener.AcceptTCP()
 		if errors.Is(err, net.ErrClosed) {
@@ -159,12 +192,16 @@ func serve(listener *net.TCPListener) {
 			conn.Close()
 			continue
 		}
-		addr, stop := currentMaster()
-		go func() {
-			defer activeConns.Add(-1)
-			proxy(conn, addr, stop)
-		}()
+		handle(conn)
 	}
+}
+
+func proxyMaster(conn *net.TCPConn, addr *net.TCPAddr, stop <-chan struct{}, p *connPool) {
+	if p != nil && p.supported() {
+		proxyPooled(conn, p, stop)
+		return
+	}
+	proxy(conn, addr, stop)
 }
 
 func acquireConn() bool {
@@ -201,6 +238,12 @@ func currentMaster() (*net.TCPAddr, <-chan struct{}) {
 	return masterAddr, masterStop
 }
 
+func masterState() (*net.TCPAddr, <-chan struct{}, *connPool) {
+	masterMu.Lock()
+	defer masterMu.Unlock()
+	return masterAddr, masterStop, masterPool
+}
+
 func setMaster(addr *net.TCPAddr) {
 	masterMu.Lock()
 	defer masterMu.Unlock()
@@ -211,6 +254,12 @@ func setMaster(addr *net.TCPAddr) {
 	masterAddr = addr
 	close(masterStop)
 	masterStop = make(chan struct{})
+	if *pooling {
+		if masterPool != nil {
+			masterPool.close()
+		}
+		masterPool = newPool(addr, "Master")
+	}
 }
 
 func master() {
@@ -259,10 +308,13 @@ func proxy(client *net.TCPConn, redisAddr *net.TCPAddr, stop <-chan struct{}) {
 		client.Close()
 		return
 	}
-	redis := conn.(*net.TCPConn)
+	proxySession(client, conn.(*net.TCPConn), redisAddr.String(), stop)
+}
 
+func proxySession(client, redis *net.TCPConn, to string, stop <-chan struct{}) {
+	from := client.RemoteAddr().String()
 	if *debug {
-		log.Printf("[PROXY %s => %s] New connection\n", from, redisAddr.String())
+		log.Printf("[PROXY %s => %s] New connection\n", from, to)
 	}
 	done := make(chan error, 2)
 
@@ -289,7 +341,7 @@ wait:
 	}
 
 	if *debug {
-		log.Printf("[PROXY %s => %s] Closing connection\n", from, redisAddr.String())
+		log.Printf("[PROXY %s => %s] Closing connection\n", from, to)
 	}
 }
 
@@ -397,9 +449,12 @@ func (rr *replyReader) array(n, depth int) (interface{}, error) {
 }
 
 type sentinel struct {
-	addr string
-	conn net.Conn
-	r    *bufio.Reader
+	kind    string
+	addr    string
+	conn    net.Conn
+	r       *bufio.Reader
+	timeout time.Duration
+	debug   bool
 }
 
 func dialSentinel(addr string) (*sentinel, error) {
@@ -417,7 +472,7 @@ func dialSentinel(addr string) (*sentinel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("[MASTER] Unable to connect to Sentinel at %v: %v", addr, err)
 	}
-	s := &sentinel{addr: addr, conn: conn, r: bufio.NewReader(conn)}
+	s := &sentinel{kind: "Sentinel", addr: addr, conn: conn, r: bufio.NewReader(conn), timeout: timeoutDur(), debug: *debug}
 	if err := s.auth(); err != nil {
 		conn.Close()
 		return nil, err
@@ -433,7 +488,7 @@ func debugCmd(args []string) string {
 }
 
 func (s *sentinel) send(args ...string) error {
-	if *debug {
+	if s.debug {
 		fmt.Println("> ", debugCmd(args))
 	}
 	var b strings.Builder
@@ -446,7 +501,7 @@ func (s *sentinel) send(args ...string) error {
 }
 
 func (s *sentinel) do(args ...string) (interface{}, error) {
-	err := s.conn.SetDeadline(time.Now().Add(timeoutDur()))
+	err := s.conn.SetDeadline(time.Now().Add(s.timeout))
 	if err != nil {
 		return nil, err
 	}
@@ -455,9 +510,9 @@ func (s *sentinel) do(args ...string) (interface{}, error) {
 	}
 	reply, err := readReply(s.r)
 	if err != nil {
-		return nil, fmt.Errorf("Error reading from Sentinel %s: %s", s.addr, err)
+		return nil, fmt.Errorf("Error reading from %s %s: %s", s.kind, s.addr, err)
 	}
-	if *debug {
+	if s.debug {
 		fmt.Printf("< %v\n", reply)
 	}
 	return reply, nil
@@ -512,6 +567,17 @@ type peerInfo struct {
 	id   string
 }
 
+func fieldMap(entry interface{}) map[string]string {
+	fields, _ := entry.([]interface{})
+	m := map[string]string{}
+	for i := 0; i+1 < len(fields); i += 2 {
+		k, _ := fields[i].(string)
+		v, _ := fields[i+1].(string)
+		m[k] = v
+	}
+	return m
+}
+
 func (s *sentinel) peers() ([]peerInfo, error) {
 	reply, err := s.do("SENTINEL", "SENTINELS", *masterName)
 	if err != nil {
@@ -523,13 +589,7 @@ func (s *sentinel) peers() ([]peerInfo, error) {
 	}
 	var peers []peerInfo
 	for _, p := range list {
-		fields, _ := p.([]interface{})
-		m := map[string]string{}
-		for i := 0; i+1 < len(fields); i += 2 {
-			k, _ := fields[i].(string)
-			v, _ := fields[i+1].(string)
-			m[k] = v
-		}
+		m := fieldMap(p)
 		if m["ip"] == "" || m["port"] == "" {
 			continue
 		}
