@@ -2,4 +2,9 @@ vendor/*
 dist/*
 docker-compose.override.yml
 redis-sentinel-proxy
+redis-sentinel-proxy_*
+redis-sentinel-proxy-health_*
 health
+healthcheck/healthcheck
+*.test
+*.out
